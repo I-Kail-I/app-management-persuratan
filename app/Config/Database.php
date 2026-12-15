@@ -195,9 +195,9 @@ class Database extends Config
         parent::__construct();
 
         $this->default['hostname'] = getenv('DB_HOST') ?: 'localhost';
-        $this->default['username'] = getenv('DB_USER') ?: '';
-        $this->default['password'] = getenv('DB_PASSWORD') ?: '';
-        $this->default['database'] = getenv('DB_NAME') ?: '';
+        $this->default['username'] = getenv('DB_USER') ?: getenv('MYSQL_USER') ?: '';
+        $this->default['password'] = getenv('DB_PASSWORD') ?: getenv('MYSQL_PASSWORD') ?: '';
+        $this->default['database'] = getenv('DB_NAME') ?: getenv('MYSQL_DATABASE') ?: '';
         $this->default['port']     = (int) (getenv('DB_PORT') ?: 3306);
         $this->default['DBDebug']  = ENVIRONMENT !== 'production';
 

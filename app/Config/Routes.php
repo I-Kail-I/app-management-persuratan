@@ -22,7 +22,6 @@ $routes->get('outgoing', 'Home::page/outgoing', ['filter' => 'auth']);
 $routes->get('dispositions', 'Home::page/dispositions', ['filter' => 'auth']);
 $routes->get('reports', 'Home::page/reports', ['filter' => 'auth']);
 $routes->get('references', 'Home::page/references', ['filter' => 'auth']);
-$routes->get('destination-fields', 'Home::page/destination-fields', ['filter' => 'auth']);
 $routes->get('settings', 'Home::page/settings', ['filter' => 'auth']);
 $routes->get('users', 'Home::page/users', ['filter' => 'auth']);
 

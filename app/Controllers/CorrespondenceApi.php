@@ -226,14 +226,18 @@ class CorrespondenceApi extends BaseController
     {
         $input = $this->jsonInput();
         $letterKey = trim((string) ($input['letterId'] ?? ''));
-        $target = $this->text($input, 'target', 180);
+        $target = $this->text($input, 'target', 500);
         $instruction = $this->text($input, 'instruction', 10000);
         $date = $this->validDate($input['date'] ?? null);
         $deadline = empty($input['deadline']) ? null : $this->validDate($input['deadline']);
         $status = (string) ($input['status'] ?? 'Menunggu');
 
         if ($letterKey === '' || $target === '' || $instruction === '' || $date === null || (! empty($input['deadline']) && $deadline === null) || ! in_array($status, ['Menunggu', 'Dalam proses', 'Selesai'], true)) {
-            return $this->error('Lengkapi surat, tujuan, instruksi, tanggal, dan status disposisi.', 422);
+            return $this->error('Lengkapi surat, tujuan, instruksi, dan tanggal disposisi.', 422);
+        }
+
+        if ($deadline !== null && $deadline < $date) {
+            return $this->error('Batas waktu tidak boleh sebelum tanggal disposisi.', 422);
         }
 
         $db = db_connect();

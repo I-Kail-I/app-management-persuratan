@@ -20,7 +20,6 @@
           'dispositions'     => site_url('dispositions'),
           'reports'          => site_url('reports'),
           'references'       => site_url('references'),
-          'destination-fields' => site_url('destination-fields'),
           'settings'         => site_url('settings'),
           'users'            => site_url('users'),
       ], JSON_UNESCAPED_SLASHES), 'attr') ?>"
@@ -54,7 +53,6 @@
 <script src="<?= asset_url('assets/js/pages/dispositions.js') ?>" defer></script>
 <script src="<?= asset_url('assets/js/pages/reports.js') ?>" defer></script>
 <script src="<?= asset_url('assets/js/pages/references.js') ?>" defer></script>
-<script src="<?= asset_url('assets/js/pages/destination-fields.js') ?>" defer></script>
 <script src="<?= asset_url('assets/js/pages/settings.js') ?>" defer></script>
 <script src="<?= asset_url('assets/js/pages/users.js') ?>" defer></script>
 <script src="<?= asset_url('assets/js/interactions.js') ?>" defer></script>

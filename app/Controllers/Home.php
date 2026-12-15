@@ -15,7 +15,6 @@ class Home extends BaseController
         'dispositions',
         'reports',
         'references',
-        'destination-fields',
         'settings',
         'users',
     ];
@@ -32,7 +31,7 @@ class Home extends BaseController
         }
 
         $currentUser = session()->get('auth_user');
-        if (in_array($page, ['references', 'destination-fields', 'users'], true) && ($currentUser['role'] ?? '') !== 'admin') {
+        if (in_array($page, ['references', 'users'], true) && ($currentUser['role'] ?? '') !== 'admin') {
             return redirect()->to(site_url('dashboard'));
         }
 

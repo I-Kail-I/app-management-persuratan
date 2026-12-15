@@ -12,7 +12,8 @@
         <form id="recordForm">
             <div class="modal-body" id="modalBody"></div>
             <div class="modal-foot">
-                <button class="btn" type="button" onclick="closeModal()">Batal</button>
+                <button class="btn" type="button" id="cancelRecord" onclick="closeModal()">Batal</button>
+                <button class="btn" type="button" id="submitRecordAgain" hidden>Simpan &amp; tambah lagi</button>
                 <button class="btn btn-primary" type="submit" id="submitRecord">Simpan data</button>
             </div>
         </form>
