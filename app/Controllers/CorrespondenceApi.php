@@ -49,6 +49,7 @@ class CorrespondenceApi extends BaseController
         foreach ($referenceRows as $reference) {
             $references[$reference['category']][] = $reference['value'];
         }
+        $incomingKeys = array_column($incomingRows, 'record_key', 'id');
 
         return $this->response->setJSON([
             'incoming' => array_map(static fn (array $row): array => [
@@ -76,6 +77,9 @@ class CorrespondenceApi extends BaseController
                 'classification' => $row['classification'] ?? '',
                 'note' => $row['note'] ?? '',
                 'public' => (bool) $row['is_public'],
+                'attachment' => $row['attachment_path'] ?? null,
+                'attachmentName' => $row['attachment_name'] ?? null,
+                'replyTo' => $row['reply_to_incoming_id'] ? ($incomingKeys[$row['reply_to_incoming_id']] ?? null) : null,
             ], $outgoingRows),
             'dispositions' => array_map(static fn (array $row): array => [
                 'id' => $row['record_key'],
@@ -184,6 +188,15 @@ class CorrespondenceApi extends BaseController
                 return $this->error('Surat keluar tidak ditemukan.', 404);
             }
 
+            $duplicate = $db->table('outgoing_letters')->where('letter_number', $fields['letter_number']);
+            if ($recordKey) {
+                $duplicate->where('record_key !=', $recordKey);
+            }
+            if ($duplicate->countAllResults() > 0) {
+                $db->transRollback();
+                return $this->error('Nomor surat sudah digunakan. Gunakan nomor lain.', 409);
+            }
+
             $workYear = (int) substr($fields['letter_date'], 0, 4);
             if (! $existing || (int) $existing['work_year'] !== $workYear) {
                 $sequence = $this->nextSequence('outgoing', $workYear);
@@ -206,6 +219,10 @@ class CorrespondenceApi extends BaseController
             }
             $db->transCommit();
 
+            if ($existing && ! empty($existing['attachment_path']) && $existing['attachment_path'] !== ($fields['attachment_path'] ?? null)) {
+                $this->deleteAttachmentFile($existing['attachment_path']);
+            }
+
             return $this->response->setStatusCode($existing ? 200 : 201)->setJSON(['id' => $id]);
         } catch (\Throwable $exception) {
             $db->transRollback();
@@ -217,9 +234,124 @@ class CorrespondenceApi extends BaseController
     public function deleteOutgoing(string $recordKey): ResponseInterface
     {
         $db = db_connect();
+        $existing = $db->table('outgoing_letters')->where('record_key', $recordKey)->get()->getRowArray();
         $db->table('outgoing_letters')->where('record_key', $recordKey)->delete();
+        if (! $db->affectedRows()) {
+            return $this->error('Surat keluar tidak ditemukan.', 404);
+        }
+        if (! empty($existing['attachment_path'])) {
+            $this->deleteAttachmentFile($existing['attachment_path']);
+        }
 
-        return $db->affectedRows() ? $this->response->setStatusCode(204) : $this->error('Surat keluar tidak ditemukan.', 404);
+        return $this->response->setStatusCode(204);
+    }
+
+    public function nextOutgoingNumber(): ResponseInterface
+    {
+        $date = $this->validDate($this->request->getGet('date')) ?? date('Y-m-d');
+        $year = (int) substr($date, 0, 4);
+
+        $counterRow = db_connect()->table('letter_counters')
+            ->select('last_number')
+            ->where(['direction' => 'outgoing', 'work_year' => $year])
+            ->get()
+            ->getRowArray();
+        $lastCounter = (int) ($counterRow['last_number'] ?? 0);
+
+        $numbers = db_connect()->table('outgoing_letters')
+            ->select('letter_number')
+            ->where('work_year', $year)
+            ->get()
+            ->getResultArray();
+        $lastNumber = 0;
+        foreach ($numbers as $number) {
+            if (preg_match('#^S-(\d{1,5})/RA/#i', (string) $number['letter_number'], $matches)) {
+                $lastNumber = max($lastNumber, (int) $matches[1]);
+            }
+        }
+
+        $next = max($lastCounter, $lastNumber) + 1;
+        $months = [1 => 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+        $month = $months[(int) substr($date, 5, 2)] ?? 'I';
+
+        return $this->response->setJSON([
+            'number' => sprintf('S-%03d/RA/%s/%d', $next, $month, $year),
+            'sequence' => $next,
+        ]);
+    }
+
+    public function uploadOutgoingAttachment(): ResponseInterface
+    {
+        $file = $this->request->getFile('file');
+        if (! $file || ! $file->isValid() || $file->hasMoved()) {
+            return $this->error('Tidak ada berkas yang dapat diunggah.', 422);
+        }
+
+        if ($file->getSize() > 10 * 1024 * 1024) {
+            return $this->error('Ukuran berkas maksimal 10 MB.', 422);
+        }
+
+        $allowed = ['application/pdf' => 'pdf', 'image/jpeg' => 'jpg', 'image/png' => 'png'];
+        $mime = $file->getMimeType();
+        if (! isset($allowed[$mime])) {
+            return $this->error('Lampiran harus berupa PDF, JPG, atau PNG.', 422);
+        }
+
+        $directory = $this->attachmentDirectory();
+        if (! is_dir($directory) && ! mkdir($directory, 0775, true) && ! is_dir($directory)) {
+            return $this->error('Folder lampiran tidak dapat dibuat.', 500);
+        }
+
+        $storedName = bin2hex(random_bytes(16)) . '.' . $allowed[$mime];
+        try {
+            if (! $file->move($directory, $storedName)) {
+                return $this->error('Berkas lampiran gagal disimpan.', 500);
+            }
+        } catch (\Throwable $exception) {
+            log_message('error', 'Uploading letter attachment failed: {message}', ['message' => $exception->getMessage()]);
+
+            return $this->error('Berkas lampiran gagal disimpan.', 500);
+        }
+
+        $originalName = mb_substr(basename($file->getClientName()), 0, 255);
+
+        return $this->response->setStatusCode(201)->setJSON([
+            'path' => $storedName,
+            'name' => $originalName !== '' ? $originalName : $storedName,
+        ]);
+    }
+
+    public function downloadOutgoingAttachment(string $recordKey): ResponseInterface
+    {
+        $row = db_connect()->table('outgoing_letters')
+            ->select('attachment_path, attachment_name')
+            ->where('record_key', $recordKey)
+            ->get()
+            ->getRowArray();
+        $storedName = basename((string) ($row['attachment_path'] ?? ''));
+        $path = $this->attachmentDirectory() . DIRECTORY_SEPARATOR . $storedName;
+        if ($storedName === '' || ! is_file($path)) {
+            return $this->error('Lampiran tidak ditemukan.', 404);
+        }
+
+        return $this->response->download($path, $row['attachment_name'] ?: $storedName);
+    }
+
+    private function attachmentDirectory(): string
+    {
+        return WRITEPATH . 'uploads' . DIRECTORY_SEPARATOR . 'letters';
+    }
+
+    private function deleteAttachmentFile(?string $storedName): void
+    {
+        $storedName = basename((string) $storedName);
+        if ($storedName === '') {
+            return;
+        }
+        $path = $this->attachmentDirectory() . DIRECTORY_SEPARATOR . $storedName;
+        if (is_file($path)) {
+            @unlink($path);
+        }
     }
 
     public function createDisposition(): ResponseInterface
@@ -399,8 +531,45 @@ class CorrespondenceApi extends BaseController
         $fields['classification'] = $this->text($input, 'classification', 100) ?: null;
         $fields['note'] = $this->text($input, 'note', 10000) ?: null;
         $fields['is_public'] = filter_var($input['public'] ?? false, FILTER_VALIDATE_BOOLEAN) ? 1 : 0;
+        if ($this->isRestrictedType($fields['letter_type'])) {
+            $fields['is_public'] = 0;
+        }
+
+        if (! $incoming) {
+            $attachment = basename(trim((string) ($input['attachment'] ?? '')));
+            if ($attachment !== '' && ! preg_match('/^[a-f0-9]{32}\.(pdf|jpg|png)$/', $attachment)) {
+                return $this->error('Lampiran tidak valid. Unggah ulang berkas.', 422);
+            }
+            if ($attachment !== '' && ! is_file($this->attachmentDirectory() . DIRECTORY_SEPARATOR . $attachment)) {
+                return $this->error('Lampiran tidak ditemukan. Unggah ulang berkas.', 422);
+            }
+            $fields['attachment_path'] = $attachment !== '' ? $attachment : null;
+            $fields['attachment_name'] = $attachment !== ''
+                ? ($this->text($input, 'attachmentName', 255) ?: $attachment)
+                : null;
+
+            $replyKey = trim((string) ($input['replyTo'] ?? ''));
+            if ($replyKey !== '') {
+                $incomingLetter = db_connect()->table('incoming_letters')
+                    ->select('id')
+                    ->where('record_key', $replyKey)
+                    ->get()
+                    ->getRowArray();
+                if (! $incomingLetter) {
+                    return $this->error('Surat masuk yang dibalas tidak ditemukan.', 422);
+                }
+                $fields['reply_to_incoming_id'] = (int) $incomingLetter['id'];
+            } else {
+                $fields['reply_to_incoming_id'] = null;
+            }
+        }
 
         return $fields;
+    }
+
+    private function isRestrictedType(string $type): bool
+    {
+        return (bool) preg_match('/internal|rahasia|confidential|terbatas/i', $type);
     }
 
     private function nextSequence(string $direction, int $year): int

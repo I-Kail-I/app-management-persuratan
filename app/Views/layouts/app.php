@@ -32,7 +32,8 @@
       data-org-name="<?= esc($organization['name'], 'attr') ?>"
       data-logo-url="<?= esc($organization['logo_url'] ?? '', 'attr') ?>"
       data-public-url="<?= esc(site_url('public'), 'attr') ?>"
-      data-backup-url="<?= esc(site_url('admin/backup.sql'), 'attr') ?>">
+      data-backup-url="<?= esc(site_url('admin/backup.sql'), 'attr') ?>"
+      data-backup-zip-url="<?= esc(site_url('admin/backup.zip'), 'attr') ?>">
 <div class="app">
     <?= $this->include('partials/sidebar') ?>
     <button class="sidebar-scrim" id="sidebarScrim" type="button" aria-label="Tutup menu navigasi" tabindex="-1" hidden onclick="toggleSidebar(false)"></button>

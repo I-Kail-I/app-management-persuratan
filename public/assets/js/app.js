@@ -26,6 +26,10 @@ const icons = {
     shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg>',
     tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4h7l9 9-7 7-9-9V4Z"/><circle cx="8" cy="8" r="1.3"/></svg>',
     file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 3h8l4 4v14H6V3Z"/><path d="M14 3v5h5M9 12h6M9 16h6"/></svg>',
+    paperclip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m20 11.5-7.8 7.8a5 5 0 0 1-7.1-7.1l8.5-8.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.8 1.8 0 0 1-2.5-2.5l7.4-7.4"/></svg>',
+    globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.5 3.8 5.6 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.6-3.8-9S9.5 5.5 12 3Z"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
     calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>'
 };
 
@@ -38,7 +42,6 @@ const navItems = [
     ['settings', 'Pengaturan', 'settings']
 ];
 const adminNavItems = [
-    ['destination-fields', 'Bidang tujuan', 'departments'],
     ['references', 'Data referensi', 'tag'],
     ['users', 'Manajemen akun', 'users']
 ];
@@ -51,7 +54,7 @@ const emptyReferences = {
     'Klasifikasi surat': []
 };
 
-let store = { incoming: [], outgoing: [], dispositions: [], references: emptyReferences, settings: null };
+let store = { incoming: [], outgoing: [], dispositions: [], references: emptyReferences, settings: null, activeUsers: [], audit: [] };
 let currentPage = appRoot.dataset.currentPage || 'dashboard';
 let editingId = null;
 let editingReference = null;
@@ -71,7 +74,47 @@ function initials(name) {
 }
 function formatDate(date) {
     if (!date) return '—';
-    return new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: 'short', year: 'numeric' }).format(new Date(date + 'T00:00:00'));
+    const [year, month, day] = String(date).slice(0, 10).split('-');
+    return year && month && day ? `${day}/${month}/${year}` : String(date);
+}
+function isoToDmy(date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(date || ''))) return '';
+    const [year, month, day] = String(date).split('-');
+    return `${day}/${month}/${year}`;
+}
+function dmyToIso(value) {
+    const match = String(value || '').trim().match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})$/);
+    if (!match) return null;
+    const day = Number(match[1]);
+    const month = Number(match[2]);
+    const year = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return null;
+    return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+function addDaysIso(date, days) {
+    const base = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '')) ? new Date(`${date}T00:00:00`) : new Date();
+    base.setDate(base.getDate() + Number(days || 0));
+    return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
+}
+function dateFieldHtml(id, name, label, isoValue = '', required = false, errorId = '') {
+    return `<div class="field"><label for="${id}">${label}${required ? ' <span class="req" aria-hidden="true">*</span>' : ''}</label>
+        <div class="date-control">
+            <input id="${id}" name="${name}" type="text" inputmode="numeric" autocomplete="off" aria-required="${required}" maxlength="10" placeholder="dd/mm/yyyy" value="${esc(isoToDmy(isoValue))}"${required ? ' required' : ''} oninput="this.setCustomValidity('');${errorId ? `clearFieldError('${errorId}');` : ''}" onblur="normalizeDateInput(this)">
+            <button class="date-trigger" type="button" aria-label="Buka kalender ${label.toLowerCase()}" onclick="openDatePicker('${id}','${id}Native')">${icon('calendar')}</button>
+            <input id="${id}Native" class="date-native" type="date" tabindex="-1" aria-hidden="true" onchange="syncDateFromPicker(this,'${id}')">
+        </div>
+        ${errorId ? `<p class="field-error" id="${errorId}" hidden></p>` : ''}
+    </div>`;
+}
+function normalizeDateInput(input) {
+    const iso = dmyToIso(input.value);
+    if (iso) input.value = isoToDmy(iso);
+    input.setCustomValidity('');
+}
+function isDispositionOverdue(disposition) {
+    return Boolean(disposition?.deadline) && disposition.deadline < todayIso() && disposition.status !== 'Selesai';
 }
 function todayIso() {
     const now = new Date();
@@ -142,12 +185,64 @@ async function apiRequest(path, method = 'GET', data = null) {
     if (response.status !== 204 && payload === null) throw new Error('Respons server tidak dikenali. Muat ulang halaman lalu coba lagi.');
     return payload;
 }
+async function apiUpload(path, file) {
+    const body = new FormData();
+    body.append('file', file);
+    const response = await fetch(`${API_BASE}/${path}`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', [CSRF_HEADER]: csrfToken },
+        body,
+    });
+    const payload = (response.headers.get('content-type') || '').includes('application/json')
+        ? await response.json()
+        : null;
+    await refreshCsrf();
+    if (!response.ok) throw new Error(payload?.error || 'Berkas gagal diunggah. Coba lagi.');
+    return payload;
+}
+function currentUserName() {
+    return (appRoot.dataset.userName || '').trim() || 'Pengguna';
+}
 async function loadState() {
     const payload = await apiRequest('state');
     store = {
         ...payload,
         references: { ...emptyReferences, ...(payload.references || {}) }
     };
+}
+
+async function requestBrowserNotifications() {
+    if (!('Notification' in window)) {
+        toast('Browser ini tidak mendukung notifikasi.');
+        return;
+    }
+    try {
+        const permission = await Notification.requestPermission();
+        toast(permission === 'granted' ? 'Notifikasi browser diaktifkan.' : 'Izin notifikasi belum diberikan.');
+        await pollBrowserNotifications();
+    } catch (error) {
+        toast('Izin notifikasi tidak dapat diminta.');
+    }
+}
+
+const seenBrowserNotifications = new Set();
+async function pollBrowserNotifications() {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+        const payload = await apiRequest('notifications');
+        for (const item of payload.items || []) {
+            const key = `${item.type}:${item.id}:${item.deadline || item.at || ''}`;
+            if (seenBrowserNotifications.has(key)) continue;
+            seenBrowserNotifications.add(key);
+            const title = item.type === 'overdue' ? 'Disposisi melewati tenggat' : 'Disposisi baru';
+            const body = item.type === 'overdue'
+                ? `Tujuan ${item.target} · tenggat ${formatDate(item.deadline)}`
+                : `Tujuan ${item.target} · ${formatDate(item.at)}`;
+            new Notification(title, { body, tag: key });
+        }
+    } catch (error) {
+        return;
+    }
 }
 function currentOrgName() {
     return (store.settings?.organization_name || appRoot.dataset.orgName || 'Ruang Arsip').trim();
@@ -164,8 +259,9 @@ function syncBrand() {
 }
 function navMarkup(items) {
     return items.map(([id, label, ico]) => {
-        const count = id === 'dispositions'
-            ? `<span class="nav-count" aria-label="${store.dispositions.filter(d => d.status !== 'Selesai').length} disposisi aktif">${store.dispositions.filter(d => d.status !== 'Selesai').length}</span>`
+        const activeCount = id === 'dispositions' ? store.dispositions.filter(d => d.status !== 'Selesai').length : 0;
+        const count = activeCount > 0
+            ? `<span class="nav-count" aria-label="${activeCount} disposisi aktif">${activeCount}</span>`
             : '';
         return `<a href="${esc(PAGE_ROUTES[id])}" class="nav-link" data-page="${id}">${icon(ico)}<span>${esc(label)}</span>${count}</a>`;
     }).join('');
@@ -239,7 +335,6 @@ function render() {
     else if (currentPage === 'dispositions') host.innerHTML = dispositionView();
     else if (currentPage === 'reports') { host.innerHTML = reportView(); renderReport(); }
     else if (currentPage === 'references') host.innerHTML = referenceView();
-    else if (currentPage === 'destination-fields') host.innerHTML = destinationFieldsView();
     else if (currentPage === 'users') host.innerHTML = usersView();
     else host.innerHTML = settingsView();
     associateLabels(host);
@@ -265,8 +360,25 @@ async function init() {
     document.getElementById('adminNav').addEventListener('click', navHandler);
 
     document.getElementById('sidebarScrim')?.addEventListener('click', () => toggleSidebar(false));
+    document.addEventListener('click', event => {
+        const combo = document.getElementById('dispLetterCombo');
+        if (combo && !combo.contains(event.target)) closeLetterCombo();
+        const replyCombo = document.getElementById('replyLetterCombo');
+        if (replyCombo && !replyCombo.contains(event.target)) closeReplyCombo();
+        const recipientCombo = document.getElementById('recipientCombo');
+        if (recipientCombo && !recipientCombo.contains(event.target)) closeRecipientCombo();
+        document.querySelectorAll('.row-menu[open], .export-menu[open]').forEach(menu => {
+            if (!menu.contains(event.target)) menu.open = false;
+        });
+        document.querySelectorAll('.status-editor[open]').forEach(editor => {
+            if (!editor.contains(event.target)) editor.open = false;
+        });
+    });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape') toggleSidebar(false);
+        if (event.key === 'Escape') {
+            toggleSidebar(false);
+            document.querySelectorAll('.row-menu[open], .export-menu[open]').forEach(menu => { menu.open = false; });
+        }
     });
     window.matchMedia('(min-width: 861px)').addEventListener('change', event => {
         if (event.matches) toggleSidebar(false);
@@ -277,6 +389,8 @@ async function init() {
     } catch (error) {
         toast(error.message);
     }
+    await pollBrowserNotifications();
+    window.setInterval(pollBrowserNotifications, 60000);
     updateYearSelect();
     refreshNav();
     syncBrand();

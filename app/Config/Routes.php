@@ -33,6 +33,9 @@ $routes->group('api', ['filter' => 'auth'], static function ($routes): void {
     $routes->put('incoming/(:segment)', 'CorrespondenceApi::updateIncoming/$1');
     $routes->delete('incoming/(:segment)', 'CorrespondenceApi::deleteIncoming/$1');
     $routes->post('outgoing', 'CorrespondenceApi::createOutgoing');
+    $routes->get('outgoing/next-number', 'CorrespondenceApi::nextOutgoingNumber');
+    $routes->post('outgoing/attachment', 'CorrespondenceApi::uploadOutgoingAttachment');
+    $routes->get('outgoing/(:segment)/attachment', 'CorrespondenceApi::downloadOutgoingAttachment/$1');
     $routes->put('outgoing/(:segment)', 'CorrespondenceApi::updateOutgoing/$1');
     $routes->delete('outgoing/(:segment)', 'CorrespondenceApi::deleteOutgoing/$1');
     $routes->post('dispositions', 'CorrespondenceApi::createDisposition');

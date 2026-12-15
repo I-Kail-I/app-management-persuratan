@@ -18,22 +18,17 @@ function reportView() {
                 <p class="panel-sub">Rekap menghitung surat berdasarkan tanggal terima atau tanggal surat.</p>
             </div>
             <div class="range-presets" role="group" aria-label="Pilihan rentang cepat">
-                <button class="chip" type="button" onclick="setReportRange('month')">Bulan ini</button>
-                <button class="chip" type="button" onclick="setReportRange('quarter')">Triwulan ini</button>
-                <button class="chip" type="button" onclick="setReportRange('year')">Tahun ${year}</button>
+                <button class="chip" type="button" data-preset="month" aria-pressed="false" onclick="setReportRange('month')">Bulan ini</button>
+                <button class="chip" type="button" data-preset="quarter" aria-pressed="false" onclick="setReportRange('quarter')">Triwulan ini</button>
+                <button class="chip" type="button" data-preset="year" aria-pressed="false" onclick="setReportRange('year')">Tahun ${year}</button>
             </div>
         </div>
         <div class="report-form">
-            <div class="field">
-                <label for="fromDate">Dari tanggal</label>
-                <input type="date" id="fromDate" value="${year}-01-01">
-            </div>
-            <div class="field">
-                <label for="toDate">Sampai tanggal</label>
-                <input type="date" id="toDate" value="${year}-12-31">
-            </div>
+            ${dateFieldHtml('fromDate', 'from', 'Dari tanggal', `${year}-01-01`, true)}
+            ${dateFieldHtml('toDate', 'to', 'Sampai tanggal', `${year}-12-31`, true)}
             <button class="btn btn-primary" type="button" onclick="renderReport()">Tampilkan rekap</button>
         </div>
+        <p class="field-error" id="reportRangeError" hidden></p>
     </section>
 
     <section class="ledger" id="reportStats" aria-live="polite" aria-label="Ringkasan laporan"></section>
@@ -49,7 +44,7 @@ function reportView() {
     </section>`;
 }
 
-function setReportRange(period) {
+function reportRangeIso(period) {
     const now = new Date();
     const year = activeYear();
     let from;
@@ -65,48 +60,96 @@ function setReportRange(period) {
         from = new Date(year, 0, 1);
         to = new Date(year, 11, 31);
     }
-    const iso = date => date.toISOString().slice(0, 10);
-    document.getElementById('fromDate').value = iso(from);
-    document.getElementById('toDate').value = iso(to);
+    const iso = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+    return { from: iso(from), to: iso(to) };
+}
+
+function setReportRange(period) {
+    const { from, to } = reportRangeIso(period);
+    document.getElementById('fromDate').value = isoToDmy(from);
+    document.getElementById('toDate').value = isoToDmy(to);
     renderReport();
 }
 
 function renderReport() {
-    const from = document.getElementById('fromDate').value;
-    const to = document.getElementById('toDate').value;
-    const rows = [
+    const fromInput = document.getElementById('fromDate');
+    const toInput = document.getElementById('toDate');
+    if (!fromInput || !toInput) return;
+    const from = dmyToIso(fromInput.value);
+    const to = dmyToIso(toInput.value);
+    const error = document.getElementById('reportRangeError');
+    const invalidFormat = !from || !to;
+    const reversed = Boolean(from && to && from > to);
+    const valid = Boolean(from && to && from <= to);
+
+    if (error) {
+        if (invalidFormat) {
+            error.textContent = 'Isi tanggal dengan format dd/mm/yyyy.';
+            error.hidden = false;
+        } else if (reversed) {
+            error.textContent = 'Tanggal awal tidak boleh setelah tanggal akhir.';
+            error.hidden = false;
+        } else {
+            error.hidden = true;
+        }
+    }
+
+    document.querySelectorAll('.range-presets .chip').forEach(chip => {
+        const range = reportRangeIso(chip.dataset.preset);
+        const active = valid && from === range.from && to === range.to;
+        chip.classList.toggle('is-active', active);
+        chip.setAttribute('aria-pressed', String(active));
+    });
+
+    const rows = valid ? [
         ...store.incoming.map(r => ({ ...r, kind: 'Surat masuk', reportDate: r.received })),
         ...store.outgoing.map(r => ({ ...r, kind: 'Surat keluar', reportDate: r.date }))
-    ].filter(r => r.reportDate >= from && r.reportDate <= to).sort((a, b) => b.reportDate.localeCompare(a.reportDate));
+    ].filter(r => r.reportDate >= from && r.reportDate <= to).sort((a, b) => b.reportDate.localeCompare(a.reportDate)) : [];
 
     const stats = document.getElementById('reportStats');
     if (stats) {
-        stats.innerHTML = `<article class="ledger-cell"><span class="ledger-label">Total surat</span><strong class="ledger-value">${String(rows.length).padStart(2, '0')}</strong><span class="ledger-note">${esc(formatDate(from))} — ${esc(formatDate(to))}</span></article>
+        stats.innerHTML = `<article class="ledger-cell"><span class="ledger-label">Total surat</span><strong class="ledger-value">${String(rows.length).padStart(2, '0')}</strong><span class="ledger-note">${valid ? `${esc(formatDate(from))} — ${esc(formatDate(to))}` : 'Rentang tanggal belum valid'}</span></article>
             <article class="ledger-cell"><span class="ledger-label">Surat masuk</span><strong class="ledger-value">${String(rows.filter(r => r.kind === 'Surat masuk').length).padStart(2, '0')}</strong><span class="ledger-note">Pada periode laporan</span></article>
             <article class="ledger-cell"><span class="ledger-label">Surat keluar</span><strong class="ledger-value">${String(rows.filter(r => r.kind === 'Surat keluar').length).padStart(2, '0')}</strong><span class="ledger-note">Pada periode laporan</span></article>
             <article class="ledger-cell"><span class="ledger-label">Disposisi aktif</span><strong class="ledger-value">${String(store.dispositions.filter(d => d.status !== 'Selesai').length).padStart(2, '0')}</strong><span class="ledger-note">Seluruh periode, belum selesai</span></article>`;
     }
     const period = document.getElementById('reportPeriod');
-    if (period) period.textContent = `${formatDate(from)} — ${formatDate(to)} · ${rows.length} surat`;
+    if (period) {
+        period.textContent = valid
+            ? `${formatDate(from)} — ${formatDate(to)} · ${rows.length} surat`
+            : 'Periksa kembali rentang tanggal yang dipilih';
+    }
 
     const table = document.getElementById('reportTable');
     if (!table) return;
+    if (!valid) {
+        const title = invalidFormat ? 'Tanggal belum lengkap' : 'Rentang tanggal tidak valid';
+        const copy = invalidFormat
+            ? 'Isi tanggal awal dan akhir dengan format dd/mm/yyyy.'
+            : 'Tanggal awal harus sebelum atau sama dengan tanggal akhir.';
+        table.innerHTML = `<div class="empty-state"><span class="empty-icon" aria-hidden="true">${icon('calendar')}</span><strong>${title}</strong><span>${copy}</span></div>`;
+        return;
+    }
     table.innerHTML = rows.length ? `<table>
         <caption class="sr-only">Rincian surat dalam periode laporan</caption>
         <thead><tr><th scope="col">Jenis</th><th scope="col">Nomor</th><th scope="col">Perihal</th><th scope="col">Asal / tujuan</th><th scope="col">Tanggal</th></tr></thead>
         <tbody>${rows.map(r => `<tr>
-            <td><span class="tag">${esc(r.kind.replace('Surat ', ''))}</span></td>
-            <td class="cell-number">${esc(r.agenda || r.number)}</td>
-            <td class="cell-subject-text">${esc(r.subject)}</td>
-            <td>${esc(r.sender || r.recipient)}</td>
-            <td><time datetime="${esc(r.reportDate)}">${esc(formatDate(r.reportDate))}</time></td>
+            <td data-label="Jenis"><span class="tag">${r.kind === 'Surat masuk' ? 'Masuk' : 'Keluar'}</span></td>
+            <td class="cell-number" data-label="Nomor">${esc(r.agenda || r.number)}</td>
+            <td class="cell-subject-text cell-primary" data-label="Perihal">${esc(r.subject)}</td>
+            <td data-label="Asal / tujuan">${esc(r.sender || r.recipient)}</td>
+            <td data-label="Tanggal"><time datetime="${esc(r.reportDate)}">${esc(formatDate(r.reportDate))}</time></td>
         </tr>`).join('')}</tbody>
-    </table>` : `<div class="empty-state"><strong>Tidak ada surat pada rentang ini</strong><span>Ubah tanggal awal dan akhir, lalu tampilkan rekap kembali.</span></div>`;
+    </table>` : `<div class="empty-state"><span class="empty-icon" aria-hidden="true">${icon('report')}</span><strong>Tidak ada surat pada rentang ini</strong><span>Ubah tanggal awal dan akhir, lalu tampilkan rekap kembali.</span></div>`;
 }
 
 function downloadCsv() {
-    const from = document.getElementById('fromDate').value;
-    const to = document.getElementById('toDate').value;
+    const from = dmyToIso(document.getElementById('fromDate').value);
+    const to = dmyToIso(document.getElementById('toDate').value);
+    if (!from || !to || from > to) {
+        toast('Rentang tanggal tidak valid untuk diunduh.');
+        return;
+    }
     const rows = [['Jenis', 'Nomor', 'Perihal', 'Asal/Tujuan', 'Tanggal']];
     store.incoming.filter(r => r.received >= from && r.received <= to).forEach(r => rows.push(['Surat masuk', r.agenda, r.subject, r.sender, r.received]));
     store.outgoing.filter(r => r.date >= from && r.date <= to).forEach(r => rows.push(['Surat keluar', r.number, r.subject, r.recipient, r.date]));
