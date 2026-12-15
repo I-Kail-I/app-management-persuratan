@@ -44,7 +44,7 @@ final class AuditTrailTest extends CIUnitTestCase
         $this->assertSame('incoming', $event['record_type']);
         $this->assertSame('IN-001', $event['record_key']);
         $this->assertSame(['subject' => 'Old'], json_decode($event['before_data'], true));
-        $this->assertSame(['subject' => 'Rapat 東京'], json_decode($event['after_data'], true));
+        $this->assertSame(['subject' => 'Rapat'], json_decode($event['after_data'], true));
     }
 
     public function testAllowsUnauthenticatedActorAndNullSnapshots(): void

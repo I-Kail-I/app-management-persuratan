@@ -15,15 +15,8 @@
                 <span>Tahun kerja</span>
                 <select id="yearSelect" aria-label="Pilih tahun kerja"></select>
             </label>
-            <button class="icon-btn" type="button" aria-label="Buka panduan penggunaan" title="Panduan penggunaan" onclick="openFeatureGuide()">
+            <button class="icon-btn" id="helpButton" type="button" aria-label="Buka panduan penggunaan" title="Panduan penggunaan" onclick="openFeatureGuide()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.8 9.2a2.3 2.3 0 1 1 3.5 2c-.8.5-1.3 1-1.3 1.8"/><path d="M12 16.6h.01"/></svg>
-            </button>
-            <button class="user-chip" type="button" onclick="navigate('settings')" aria-label="Buka pengaturan akun" title="Pengaturan akun">
-                <span class="avatar" aria-hidden="true"><?= esc(mb_strtoupper(mb_substr($currentUser['full_name'] ?? 'AD', 0, 2))) ?></span>
-                <span class="user-chip-copy">
-                    <strong><?= esc($currentUser['full_name'] ?? 'Administrator') ?></strong>
-                    <small><?= esc(ucfirst($currentUser['role'] ?? 'operator')) ?></small>
-                </span>
             </button>
         </div>
     </div>

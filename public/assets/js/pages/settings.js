@@ -1,19 +1,9 @@
 function settingsView() {
     const settings = store.settings || {};
-    const isAdmin = appRoot.dataset.userRole === 'admin';
+    const isAdmin = appRoot.dataset.userRole.trim().toLowerCase() === 'admin';
     if (!isAdmin) {
-        return `<div class="page-head">
-            <div><p class="eyebrow">Preferensi aplikasi</p><h1>Pengaturan</h1><p class="lede">Identitas instansi dan halaman publik dikelola administrator.</p></div>
-        </div>
-        <div class="notice">${icon('shield')}<p>Anda masuk sebagai operator. Hubungi administrator instansi untuk mengubah pengaturan atau mengunggah logo.</p></div>
-        <section class="panel access-panel">
-            <h2 class="panel-title">Yang dapat diubah administrator</h2>
-            <ul class="plain-list">
-                <li>Nama, alamat, kontak, dan logo instansi.</li>
-                <li>Status halaman publik serta apakah surat tertentu tampil di sana.</li>
-                <li>Unduhan cadangan database dalam format SQL.</li>
-            </ul>
-        </section>`;
+        location.replace(PAGE_ROUTES.dashboard);
+        return '';
     }
 
     return `<div class="page-head">

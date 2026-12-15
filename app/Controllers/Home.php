@@ -31,7 +31,7 @@ class Home extends BaseController
         }
 
         $currentUser = session()->get('auth_user');
-        if (in_array($page, ['references', 'users'], true) && ($currentUser['role'] ?? '') !== 'admin') {
+        if (in_array($page, ['references', 'users', 'settings'], true) && strtolower(trim($currentUser['role'] ?? '')) !== 'admin') {
             return redirect()->to(site_url('dashboard'));
         }
 

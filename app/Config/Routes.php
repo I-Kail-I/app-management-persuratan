@@ -1,5 +1,7 @@
 <?php
 
+namespace Config;
+
 use CodeIgniter\Router\RouteCollection;
 
 /** @var RouteCollection $routes */
@@ -29,6 +31,7 @@ $routes->group('api', ['filter' => 'auth'], static function ($routes): void {
     $routes->get('state', 'CorrespondenceApi::state');
     $routes->get('csrf', 'CorrespondenceApi::csrf');
     $routes->post('work-year', 'CorrespondenceApi::setWorkYear');
+    $routes->put('account/password', 'Auth::changePassword');
     $routes->post('incoming', 'CorrespondenceApi::createIncoming');
     $routes->put('incoming/(:segment)', 'CorrespondenceApi::updateIncoming/$1');
     $routes->delete('incoming/(:segment)', 'CorrespondenceApi::deleteIncoming/$1');

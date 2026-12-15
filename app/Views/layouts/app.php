@@ -36,6 +36,9 @@
       data-backup-zip-url="<?= esc(site_url('admin/backup.zip'), 'attr') ?>">
 <div class="app">
     <?= $this->include('partials/sidebar') ?>
+    <button class="sidebar-collapse" id="sidebarCollapse" type="button" aria-label="Ciutkan navigasi" aria-controls="sidebar" aria-expanded="true" title="Ciutkan navigasi" onclick="toggleSidebarCollapse()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
     <button class="sidebar-scrim" id="sidebarScrim" type="button" aria-label="Tutup menu navigasi" tabindex="-1" hidden onclick="toggleSidebar(false)"></button>
     <main class="main">
         <?= $this->include('partials/topbar') ?>

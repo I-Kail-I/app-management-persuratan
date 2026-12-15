@@ -74,6 +74,29 @@ class Auth extends BaseController
         return redirect()->to(site_url('login'));
     }
 
+    public function changePassword(): \CodeIgniter\HTTP\ResponseInterface
+    {
+        $input = $this->request->getJSON(true) ?? [];
+        $currentPassword = $input['current_password'] ?? null;
+        $newPassword = $input['new_password'] ?? null;
+        $confirmation = $input['password_confirmation'] ?? null;
+        if (! is_string($currentPassword) || ! is_string($newPassword) || ! is_string($confirmation)
+            || strlen($newPassword) < 14 || strlen($newPassword) > 72 || $newPassword !== $confirmation) {
+            return $this->response->setStatusCode(422)->setJSON(['error' => 'Kata sandi baru harus sama dengan konfirmasi dan terdiri dari 14–72 byte.']);
+        }
+
+        $identity = session()->get('auth_user') ?? [];
+        $users = new UserModel();
+        $user = $users->find((int) ($identity['id'] ?? 0));
+        if (! $user || ! password_verify($currentPassword, $user['password_hash'])) {
+            return $this->response->setStatusCode(422)->setJSON(['error' => 'Kata sandi saat ini tidak valid.']);
+        }
+
+        $users->update($user['id'], ['password_hash' => password_hash($newPassword, PASSWORD_DEFAULT)]);
+
+        return $this->response->setJSON(['updated' => true]);
+    }
+
     /** @return list<int> */
     private function workYears(): array
     {

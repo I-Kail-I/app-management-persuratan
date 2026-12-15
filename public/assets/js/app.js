@@ -38,10 +38,10 @@ const navItems = [
     ['incoming', 'Surat masuk', 'inbox'],
     ['outgoing', 'Surat keluar', 'send'],
     ['dispositions', 'Disposisi', 'route'],
-    ['reports', 'Rekap & laporan', 'report'],
-    ['settings', 'Pengaturan', 'settings']
+    ['reports', 'Rekap & laporan', 'report']
 ];
 const adminNavItems = [
+    ['settings', 'Pengaturan instansi', 'settings'],
     ['references', 'Data referensi', 'tag'],
     ['users', 'Manajemen akun', 'users']
 ];
@@ -258,12 +258,22 @@ function syncBrand() {
     appRoot.dataset.logoUrl = logoUrl;
 }
 function navMarkup(items) {
+    const pendingDispositions = store.dispositions.filter(disposition => disposition.status === 'Menunggu' || isDispositionOverdue(disposition));
+    const dispositionCount = pendingDispositions.length;
+    const overdueCount = pendingDispositions.filter(isDispositionOverdue).length;
+    const dispositionedLetters = new Set(store.dispositions.map(disposition => disposition.letterId));
+    const incomingCount = store.incoming.filter(letter => !dispositionedLetters.has(letter.id)).length;
+
     return items.map(([id, label, ico]) => {
-        const activeCount = id === 'dispositions' ? store.dispositions.filter(d => d.status !== 'Selesai').length : 0;
-        const count = activeCount > 0
-            ? `<span class="nav-count" aria-label="${activeCount} disposisi aktif">${activeCount}</span>`
+        const count = id === 'dispositions' ? dispositionCount : id === 'incoming' ? incomingCount : 0;
+        const tooltip = id === 'dispositions'
+            ? `${dispositionCount} disposisi menunggu tindak lanjut`
+            : `${incomingCount} surat masuk belum didisposisi`;
+        const badge = count > 0
+            ? `<span class="nav-count${id === 'dispositions' && overdueCount ? ' nav-count--overdue' : ''}" aria-label="${esc(tooltip)}" title="${esc(tooltip)}">${count > 99 ? '99+' : count}</span>`
             : '';
-        return `<a href="${esc(PAGE_ROUTES[id])}" class="nav-link" data-page="${id}">${icon(ico)}<span>${esc(label)}</span>${count}</a>`;
+        const accessibleLabel = count > 0 ? `${label}, ${tooltip}` : label;
+        return `<a href="${esc(PAGE_ROUTES[id])}" class="nav-link" data-page="${id}" aria-label="${esc(accessibleLabel)}" title="${esc(label)}">${icon(ico)}<span>${esc(label)}</span>${badge}</a>`;
     }).join('');
 }
 function refreshNav() {
@@ -272,8 +282,9 @@ function refreshNav() {
     const adminLabel = document.getElementById('adminNavLabel');
     if (!mainNav || !adminNav) return;
     mainNav.innerHTML = navMarkup(navItems);
-    const isAdmin = appRoot.dataset.userRole === 'admin';
+    const isAdmin = appRoot.dataset.userRole.trim().toLowerCase() === 'admin';
     adminNav.innerHTML = isAdmin ? navMarkup(adminNavItems) : '';
+    adminNav.hidden = !isAdmin;
     if (adminLabel) adminLabel.hidden = !isAdmin;
 }
 function setActiveNav() {
@@ -302,7 +313,8 @@ function pageFromLocation() {
     return Object.keys(PAGE_ROUTES).find(page => new URL(PAGE_ROUTES[page], location.href).pathname.replace(/\/+$/, '') === currentPath) || 'dashboard';
 }
 function navigate(page, target = PAGE_ROUTES[page]) {
-    const allowed = [...navItems, ...adminNavItems].some(item => item[0] === page);
+    const availableItems = appRoot.dataset.userRole.trim().toLowerCase() === 'admin' ? [...navItems, ...adminNavItems] : navItems;
+    const allowed = availableItems.some(item => item[0] === page);
     if (!allowed || !target) return;
     currentPage = page;
     const targetUrl = new URL(target, location.href);
@@ -324,11 +336,11 @@ function toggleSidebar(force) {
     document.body.classList.toggle('nav-open', open);
 }
 function render() {
-    if (![...navItems, ...adminNavItems].some(item => item[0] === currentPage)) currentPage = 'dashboard';
+    const availableItems = appRoot.dataset.userRole.trim().toLowerCase() === 'admin' ? [...navItems, ...adminNavItems] : navItems;
+    if (!availableItems.some(item => item[0] === currentPage)) currentPage = 'dashboard';
     setActiveNav();
     const title = [...navItems, ...adminNavItems].find(item => item[0] === currentPage)?.[1] || 'Ringkasan';
     document.getElementById('crumbTitle').textContent = title;
-    document.getElementById('accountMenuToggle')?.classList.toggle('is-current', currentPage === 'settings');
     const host = document.getElementById('content');
     if (currentPage === 'dashboard') host.innerHTML = dashboardView();
     else if (currentPage === 'incoming' || currentPage === 'outgoing') host.innerHTML = listView(currentPage);
