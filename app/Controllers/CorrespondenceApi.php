@@ -2,7 +2,9 @@
 
 namespace App\Controllers;
 
+use App\Libraries\AuditTrail;
 use App\Libraries\Organization;
+use App\Libraries\SpreadsheetReader;
 use CodeIgniter\HTTP\ResponseInterface;
 
 class CorrespondenceApi extends BaseController
@@ -39,11 +41,35 @@ class CorrespondenceApi extends BaseController
         $incomingRows = $db->table('incoming_letters')->orderBy('received_date', 'DESC')->get()->getResultArray();
         $outgoingRows = $db->table('outgoing_letters')->orderBy('letter_date', 'DESC')->get()->getResultArray();
         $dispositionRows = $db->table('dispositions d')
-            ->select('d.record_key, i.record_key AS letter_key, d.target, d.instruction, d.disposition_date, d.deadline, d.status')
+            ->select('d.id, d.record_key, i.record_key AS letter_key, d.target, d.instruction, d.disposition_date, d.deadline, d.status, d.recipient_user_ids')
             ->join('incoming_letters i', 'i.id = d.incoming_letter_id')
             ->orderBy('d.disposition_date', 'DESC')
             ->get()
             ->getResultArray();
+        $approvalRows = $db->table('disposition_approvals a')
+            ->select('d.record_key AS disposition_key, a.stage_order, a.status, a.comment, a.decided_at, a.approver_user_id, u.full_name AS approver')
+            ->join('dispositions d', 'd.id = a.disposition_id')
+            ->join('users u', 'u.id = a.approver_user_id')
+            ->orderBy('d.record_key')->orderBy('a.stage_order')
+            ->get()->getResultArray();
+        $approvals = [];
+        foreach ($approvalRows as $approval) {
+            $approvals[$approval['disposition_key']][] = [
+                'stage' => (int) $approval['stage_order'],
+                'status' => $approval['status'],
+                'comment' => $approval['comment'] ?? '',
+                'decidedAt' => $approval['decided_at'],
+                'approver' => $approval['approver'],
+                'approverId' => (int) $approval['approver_user_id'],
+            ];
+        }
+        $auditRows = [];
+        if ((session()->get('auth_user')['role'] ?? '') === 'admin') {
+            $auditRows = $db->table('audit_events a')
+                ->select('a.action, a.record_type, a.record_key, a.before_data, a.after_data, a.created_at, u.full_name AS actor')
+                ->join('users u', 'u.id = a.actor_user_id', 'left')
+                ->orderBy('a.id', 'DESC')->limit(500)->get()->getResultArray();
+        }
         $referenceRows = $db->table('letter_references')->orderBy('category')->orderBy('value')->get()->getResultArray();
         $references = array_fill_keys(self::REFERENCE_CATEGORIES, []);
         foreach ($referenceRows as $reference) {
@@ -89,9 +115,21 @@ class CorrespondenceApi extends BaseController
                 'date' => $row['disposition_date'],
                 'deadline' => $row['deadline'] ?? '',
                 'status' => $row['status'],
+                'recipientUserIds' => json_decode((string) ($row['recipient_user_ids'] ?? ''), true) ?: [],
+                'approvals' => $approvals[$row['record_key']] ?? [],
             ], $dispositionRows),
+            'audit' => array_map(static fn (array $row): array => [
+                'action' => $row['action'],
+                'type' => $row['record_type'],
+                'id' => $row['record_key'],
+                'before' => $row['before_data'] ? json_decode($row['before_data'], true) : null,
+                'after' => $row['after_data'] ? json_decode($row['after_data'], true) : null,
+                'at' => $row['created_at'],
+                'actor' => $row['actor'] ?? 'Pengguna dihapus',
+            ], $auditRows),
             'references' => $references,
             'settings' => $this->settings(),
+            'activeUsers' => $db->table('users')->select('id, full_name, role')->where('is_active', 1)->orderBy('full_name')->get()->getResultArray(),
         ]);
     }
 
@@ -129,15 +167,16 @@ class CorrespondenceApi extends BaseController
                 $fields['agenda_number'] = sprintf('%03d/MI/%d', $sequence, $workYear);
                 $fields['work_year'] = $workYear;
             }
-            $fields['created_by'] = (int) session()->get('auth_user')['id'];
-
             if ($existing) {
+                unset($fields['created_by']);
                 $db->table('incoming_letters')->where('id', $existing['id'])->update($fields);
                 $id = $fields['record_key'] ?? $existing['record_key'];
             } else {
+                $fields['created_by'] = (int) session()->get('auth_user')['id'];
                 $db->table('incoming_letters')->insert($fields);
                 $id = $fields['record_key'];
             }
+            AuditTrail::record($existing ? 'updated' : 'created', 'incoming', $id, $existing, $fields);
 
             if (! $db->transStatus()) {
                 $db->transRollback();
@@ -156,9 +195,23 @@ class CorrespondenceApi extends BaseController
     public function deleteIncoming(string $recordKey): ResponseInterface
     {
         $db = db_connect();
-        $db->table('incoming_letters')->where('record_key', $recordKey)->delete();
-
-        return $db->affectedRows() ? $this->response->setStatusCode(204) : $this->error('Surat masuk tidak ditemukan.', 404);
+        $existing = $db->table('incoming_letters')->where('record_key', $recordKey)->get()->getRowArray();
+        if (! $existing) {
+            return $this->error('Surat masuk tidak ditemukan.', 404);
+        }
+        $db->transBegin();
+        try {
+            AuditTrail::record('deleted', 'incoming', $recordKey, $existing);
+            $db->table('incoming_letters')->where('id', $existing['id'])->delete();
+            if (! $db->transStatus()) {
+                throw new \RuntimeException('Deleting incoming letter failed.');
+            }
+            $db->transCommit();
+            return $this->response->setStatusCode(204);
+        } catch (\Throwable $exception) {
+            $db->transRollback();
+            return $this->error('Surat masuk tidak dapat dihapus.', 500);
+        }
     }
 
     public function createOutgoing(): ResponseInterface
@@ -203,15 +256,16 @@ class CorrespondenceApi extends BaseController
                 $fields['record_key'] = sprintf('SK-%d-%04d', $workYear, $sequence);
                 $fields['work_year'] = $workYear;
             }
-            $fields['created_by'] = (int) session()->get('auth_user')['id'];
-
             if ($existing) {
+                unset($fields['created_by']);
                 $db->table('outgoing_letters')->where('id', $existing['id'])->update($fields);
                 $id = $fields['record_key'] ?? $existing['record_key'];
             } else {
+                $fields['created_by'] = (int) session()->get('auth_user')['id'];
                 $db->table('outgoing_letters')->insert($fields);
                 $id = $fields['record_key'];
             }
+            AuditTrail::record($existing ? 'updated' : 'created', 'outgoing', $id, $existing, $fields);
 
             if (! $db->transStatus()) {
                 $db->transRollback();
@@ -235,9 +289,20 @@ class CorrespondenceApi extends BaseController
     {
         $db = db_connect();
         $existing = $db->table('outgoing_letters')->where('record_key', $recordKey)->get()->getRowArray();
-        $db->table('outgoing_letters')->where('record_key', $recordKey)->delete();
-        if (! $db->affectedRows()) {
+        if (! $existing) {
             return $this->error('Surat keluar tidak ditemukan.', 404);
+        }
+        $db->transBegin();
+        try {
+            AuditTrail::record('deleted', 'outgoing', $recordKey, $existing);
+            $db->table('outgoing_letters')->where('id', $existing['id'])->delete();
+            if (! $db->transStatus()) {
+                throw new \RuntimeException('Deleting outgoing letter failed.');
+            }
+            $db->transCommit();
+        } catch (\Throwable $exception) {
+            $db->transRollback();
+            return $this->error('Surat keluar tidak dapat dihapus.', 500);
         }
         if (! empty($existing['attachment_path'])) {
             $this->deleteAttachmentFile($existing['attachment_path']);
@@ -362,9 +427,9 @@ class CorrespondenceApi extends BaseController
         $instruction = $this->text($input, 'instruction', 10000);
         $date = $this->validDate($input['date'] ?? null);
         $deadline = empty($input['deadline']) ? null : $this->validDate($input['deadline']);
-        $status = (string) ($input['status'] ?? 'Menunggu');
+        $recipientIds = array_values(array_unique(array_filter(array_map('intval', $input['recipientUserIds'] ?? []))));
 
-        if ($letterKey === '' || $target === '' || $instruction === '' || $date === null || (! empty($input['deadline']) && $deadline === null) || ! in_array($status, ['Menunggu', 'Dalam proses', 'Selesai'], true)) {
+        if ($letterKey === '' || $target === '' || $instruction === '' || $date === null || (! empty($input['deadline']) && $deadline === null) || $recipientIds === []) {
             return $this->error('Lengkapi surat, tujuan, instruksi, dan tanggal disposisi.', 422);
         }
 
@@ -378,21 +443,53 @@ class CorrespondenceApi extends BaseController
             return $this->error('Surat masuk yang dipilih tidak ditemukan.', 404);
         }
 
-        $recordKey = 'D-' . bin2hex(random_bytes(8));
-        $inserted = $db->table('dispositions')->insert([
-            'record_key' => $recordKey,
-            'incoming_letter_id' => $letter['id'],
-            'target' => $target,
-            'instruction' => $instruction,
-            'disposition_date' => $date,
-            'deadline' => $deadline,
-            'status' => $status,
-            'created_by' => (int) session()->get('auth_user')['id'],
-        ]);
+        $activeRecipients = $db->table('users')->select('id')->where('is_active', 1)->whereIn('id', $recipientIds)->get()->getResultArray();
+        $recipientIds = array_map('intval', array_column($activeRecipients, 'id'));
+        if ($recipientIds === []) {
+            return $this->error('Pilih minimal satu penerima aktif.', 422);
+        }
 
-        return $inserted
-            ? $this->response->setStatusCode(201)->setJSON(['id' => $recordKey])
-            : $this->error('Disposisi tidak dapat disimpan.', 500);
+        $recordKey = 'D-' . bin2hex(random_bytes(8));
+        $workflow = $this->settings()['approval_workflow'];
+        $db->transBegin();
+        try {
+            $db->table('dispositions')->insert([
+                'record_key' => $recordKey,
+                'incoming_letter_id' => $letter['id'],
+                'target' => $target,
+                'instruction' => $instruction,
+                'disposition_date' => $date,
+                'deadline' => $deadline,
+                'status' => 'Menunggu',
+                'recipient_user_ids' => json_encode($recipientIds),
+                'created_by' => (int) session()->get('auth_user')['id'],
+            ]);
+            $dispositionId = (int) $db->insertID();
+            foreach ($workflow as $index => $approverId) {
+                $db->table('disposition_approvals')->insert([
+                    'disposition_id' => $dispositionId,
+                    'stage_order' => $index + 1,
+                    'approver_user_id' => (int) $approverId,
+                    'status' => 'Menunggu',
+                ]);
+            }
+            AuditTrail::record('forwarded', 'disposition', $recordKey, null, [
+                'letter' => $letterKey,
+                'target' => $target,
+                'deadline' => $deadline,
+                'recipients' => $recipientIds,
+                'approvalStages' => count($workflow),
+            ]);
+            if (! $db->transStatus()) {
+                throw new \RuntimeException('Saving disposition failed.');
+            }
+            $db->transCommit();
+            return $this->response->setStatusCode(201)->setJSON(['id' => $recordKey]);
+        } catch (\Throwable $exception) {
+            $db->transRollback();
+            log_message('error', 'Saving disposition failed: {message}', ['message' => $exception->getMessage()]);
+            return $this->error('Disposisi tidak dapat disimpan.', 500);
+        }
     }
 
     public function updateDisposition(string $recordKey): ResponseInterface
@@ -403,13 +500,274 @@ class CorrespondenceApi extends BaseController
         }
 
         $db = db_connect();
-        $exists = $db->table('dispositions')->where('record_key', $recordKey)->countAllResults() > 0;
-        if (! $exists) {
+        $disposition = $db->table('dispositions')->where('record_key', $recordKey)->get()->getRowArray();
+        if (! $disposition) {
             return $this->error('Disposisi tidak ditemukan.', 404);
         }
-        $db->table('dispositions')->where('record_key', $recordKey)->update(['status' => $status]);
+        $approvals = $db->table('disposition_approvals')->where('disposition_id', $disposition['id'])->orderBy('stage_order')->get()->getResultArray();
+        if ($status === 'Selesai' && $approvals !== [] && array_filter($approvals, static fn (array $approval): bool => $approval['status'] !== 'Disetujui') !== []) {
+            return $this->error('Disposisi belum melewati seluruh tahap persetujuan.', 409);
+        }
+        $db->transBegin();
+        $db->table('dispositions')->where('id', $disposition['id'])->update(['status' => $status]);
+        AuditTrail::record('updated', 'disposition', $recordKey, ['status' => $disposition['status']], ['status' => $status]);
+        $db->transCommit();
 
         return $this->response->setJSON(['status' => $status]);
+    }
+
+    public function decideApproval(string $recordKey): ResponseInterface
+    {
+        $input = $this->jsonInput();
+        $decision = (string) ($input['decision'] ?? '');
+        $comment = $this->text($input, 'comment', 5000);
+        if (! in_array($decision, ['Disetujui', 'Ditolak'], true)) {
+            return $this->error('Keputusan persetujuan tidak valid.', 422);
+        }
+        $db = db_connect();
+        $disposition = $db->table('dispositions')->where('record_key', $recordKey)->get()->getRowArray();
+        if (! $disposition) {
+            return $this->error('Disposisi tidak ditemukan.', 404);
+        }
+        $userId = (int) session()->get('auth_user')['id'];
+        $approvals = $db->table('disposition_approvals')->where('disposition_id', $disposition['id'])->orderBy('stage_order')->get()->getResultArray();
+        $pending = null;
+        foreach ($approvals as $approval) {
+            if ($approval['status'] !== 'Disetujui') {
+                $pending = $approval;
+                break;
+            }
+        }
+        if (! $pending || (int) $pending['approver_user_id'] !== $userId || ! in_array($pending['status'], ['Menunggu', 'Ditolak'], true)) {
+            return $this->error('Anda bukan penyetuju tahap yang sedang aktif.', 403);
+        }
+        $db->transBegin();
+        $db->table('disposition_approvals')->where('id', $pending['id'])->where('status', $pending['status'])->update([
+            'status' => $decision,
+            'comment' => $comment ?: null,
+            'decided_at' => date('Y-m-d H:i:s'),
+        ]);
+        if (! $db->affectedRows()) {
+            $db->transRollback();
+            return $this->error('Tahap persetujuan sudah diproses.', 409);
+        }
+        if ($decision === 'Ditolak') {
+            $db->table('dispositions')->where('id', $disposition['id'])->update(['status' => 'Menunggu']);
+        }
+        AuditTrail::record('approval_' . strtolower($decision), 'disposition', $recordKey, ['status' => $pending['status']], ['status' => $decision, 'comment' => $comment, 'stage' => $pending['stage_order']]);
+        $db->transCommit();
+        return $this->response->setJSON(['decision' => $decision]);
+    }
+
+    public function updateApprovalWorkflow(): ResponseInterface
+    {
+        if ($error = $this->requireAdmin()) {
+            return $error;
+        }
+        $workflow = $this->jsonInput()['stages'] ?? null;
+        if (! is_array($workflow) || count($workflow) > 10) {
+            return $this->error('Alur persetujuan harus berupa maksimal 10 tahap.', 422);
+        }
+        $workflow = array_values(array_map('intval', $workflow));
+        if (count(array_unique($workflow)) !== count($workflow) || in_array(0, $workflow, true)) {
+            return $this->error('Setiap tahap harus memakai penyetuju yang berbeda.', 422);
+        }
+        $db = db_connect();
+        if ($workflow !== []) {
+            $active = $db->table('users')->select('id')->where('is_active', 1)->whereIn('id', $workflow)->get()->getResultArray();
+            $activeIds = array_map('intval', array_column($active, 'id'));
+            if (array_diff($workflow, $activeIds) !== []) {
+                return $this->error('Semua penyetuju harus merupakan akun aktif.', 422);
+            }
+        }
+        $previous = $this->settings()['approval_workflow'];
+        $db->transBegin();
+        $db->table('application_settings')->where('id', 1)->update([
+            'approval_workflow' => json_encode($workflow),
+            'updated_at' => date('Y-m-d H:i:s'),
+        ]);
+        AuditTrail::record('workflow_updated', 'settings', 'approval_workflow', ['stages' => $previous], ['stages' => $workflow]);
+        $db->transCommit();
+        return $this->response->setJSON(['stages' => $workflow]);
+    }
+
+    public function notifications(): ResponseInterface
+    {
+        $userId = (int) session()->get('auth_user')['id'];
+        $rows = db_connect()->table('dispositions')->where('deadline <', date('Y-m-d'))->where('status !=', 'Selesai')->get()->getResultArray();
+        $overdue = [];
+        foreach ($rows as $row) {
+            $recipients = json_decode((string) ($row['recipient_user_ids'] ?? ''), true) ?: [];
+            if (in_array($userId, array_map('intval', $recipients), true)) {
+                $overdue[] = ['id' => $row['record_key'], 'type' => 'overdue', 'target' => $row['target'], 'deadline' => $row['deadline']];
+            }
+        }
+        $fresh = db_connect()->table('audit_events')
+            ->where('action', 'forwarded')->where('actor_user_id !=', $userId)
+            ->where('created_at >=', date('Y-m-d H:i:s', time() - 86400))
+            ->orderBy('id', 'DESC')->limit(100)->get()->getResultArray();
+        $new = [];
+        foreach ($fresh as $event) {
+            $after = json_decode((string) $event['after_data'], true) ?: [];
+            if (in_array($userId, array_map('intval', $after['recipients'] ?? []), true)) {
+                $new[] = ['id' => $event['record_key'], 'type' => 'disposition', 'target' => $after['target'] ?? '', 'at' => $event['created_at']];
+            }
+        }
+        return $this->response->setJSON(['items' => [...$new, ...$overdue]]);
+    }
+
+    public function importLetters(): ResponseInterface
+    {
+        $file = $this->request->getFile('file');
+        $kind = (string) $this->request->getPost('kind');
+        if (! in_array($kind, ['incoming', 'outgoing'], true) || ! $file || ! $file->isValid() || $file->hasMoved() || $file->getSize() > 5 * 1024 * 1024 || ! in_array(strtolower($file->getExtension()), ['csv', 'xlsx'], true)) {
+            return $this->error('Pilih berkas CSV/XLSX maksimal 5 MB dan jenis surat yang valid.', 422);
+        }
+        try {
+            $rows = SpreadsheetReader::rows($file->getTempName(), strtolower($file->getExtension()));
+        } catch (\Throwable $exception) {
+            return $this->error($exception->getMessage(), 422);
+        }
+        if (count($rows) < 2 || count($rows) > 5001) {
+            return $this->error('Impor harus berisi header dan maksimal 5.000 baris.', 422);
+        }
+        $headers = array_map(static fn ($value): string => mb_strtolower(trim((string) $value)), array_shift($rows));
+        $headers[0] = preg_replace('/^\\xEF\\xBB\\xBF/', '', $headers[0] ?? '');
+        $expected = $kind === 'incoming'
+            ? ['nomor surat', 'tanggal surat', 'tanggal diterima', 'pengirim', 'perihal', 'jenis surat', 'bidang tujuan']
+            : ['nomor surat', 'tanggal surat', 'tujuan', 'perihal', 'pembuat', 'jenis surat'];
+        if (count(array_unique($headers)) !== count($headers) || array_slice($headers, 0, count($expected)) !== $expected) {
+            return $this->error('Header tidak cocok. Unduh format CSV contoh dari halaman surat.', 422);
+        }
+        $db = db_connect();
+        $errors = [];
+        $prepared = [];
+        foreach ($rows as $index => $values) {
+            if (count(array_filter($values, static fn ($value): bool => trim((string) $value) !== '')) === 0) continue;
+            $data = array_combine($headers, array_pad(array_slice($values, 0, count($headers)), count($headers), ''));
+            $letterDate = $this->validDate($data['tanggal surat'] ?? null);
+            $receivedDate = $kind === 'incoming' ? $this->validDate($data['tanggal diterima'] ?? null) : null;
+            $required = $kind === 'incoming'
+                ? ['nomor surat', 'pengirim', 'perihal', 'jenis surat', 'bidang tujuan']
+                : ['nomor surat', 'tujuan', 'perihal', 'pembuat', 'jenis surat'];
+            $invalid = $letterDate === null || ($kind === 'incoming' && $receivedDate === null);
+            foreach ($required as $column) $invalid = $invalid || trim((string) ($data[$column] ?? '')) === '';
+            if ($invalid) {
+                $errors[] = ['row' => $index + 2, 'error' => 'Kolom wajib atau tanggal tidak valid.'];
+                continue;
+            }
+            if ($kind === 'incoming' && $db->table('letter_references')->where(['category' => 'Bidang tujuan', 'value' => $data['bidang tujuan']])->countAllResults() === 0) {
+                $errors[] = ['row' => $index + 2, 'error' => 'Bidang tujuan tidak terdaftar di referensi.'];
+                continue;
+            }
+            $classification = trim((string) ($data['klasifikasi'] ?? ''));
+            if ($classification !== '' && $db->table('letter_references')->where(['category' => 'Klasifikasi surat', 'value' => $classification])->countAllResults() === 0) {
+                $errors[] = ['row' => $index + 2, 'error' => 'Klasifikasi tidak terdaftar di referensi.'];
+                continue;
+            }
+            $prepared[] = ['row' => $index + 2, 'data' => $data, 'date' => $letterDate, 'received' => $receivedDate];
+        }
+        $numberColumn = 'nomor surat';
+        $numbers = array_map(static fn (array $entry): string => mb_strtolower(trim((string) $entry['data'][$numberColumn])), $prepared);
+        if (count(array_unique($numbers)) !== count($numbers)) {
+            $errors[] = ['row' => 0, 'error' => 'Nomor surat duplikat di dalam berkas impor.'];
+        }
+        foreach ($prepared as $entry) {
+            $duplicate = $db->table($kind === 'incoming' ? 'incoming_letters' : 'outgoing_letters')
+                ->where('letter_number', $entry['data'][$numberColumn])->countAllResults() > 0;
+            if ($duplicate) $errors[] = ['row' => $entry['row'], 'error' => 'Nomor surat sudah terdaftar.'];
+        }
+        if ($errors !== []) return $this->response->setStatusCode(422)->setJSON(['error' => 'Impor dibatalkan karena terdapat baris tidak valid.', 'rows' => $errors]);
+
+        $db->transBegin();
+        try {
+            foreach ($prepared as $entry) {
+                $data = $entry['data'];
+                $year = (int) substr($kind === 'incoming' ? $entry['received'] : $entry['date'], 0, 4);
+                $sequence = $this->nextSequence($kind, $year);
+                $key = sprintf('%s-%d-%04d', $kind === 'incoming' ? 'MI' : 'SK', $year, $sequence);
+                $fields = $kind === 'incoming' ? [
+                    'record_key' => $key, 'agenda_number' => sprintf('%03d/MI/%d', $sequence, $year),
+                    'letter_number' => $data['nomor surat'], 'letter_date' => $entry['date'], 'received_date' => $entry['received'],
+                    'sender' => $data['pengirim'], 'subject' => $data['perihal'], 'letter_type' => $data['jenis surat'],
+                    'destination_field' => $data['bidang tujuan'], 'work_year' => $year,
+                ] : [
+                    'record_key' => $key, 'letter_number' => $data['nomor surat'], 'letter_date' => $entry['date'],
+                    'recipient' => $data['tujuan'], 'subject' => $data['perihal'], 'creator' => $data['pembuat'],
+                    'letter_type' => $data['jenis surat'], 'work_year' => $year,
+                ];
+                $fields['classification'] = trim((string) ($data['klasifikasi'] ?? '')) ?: null;
+                $fields['note'] = trim((string) ($data['keterangan'] ?? '')) ?: null;
+                $fields['is_public'] = 0;
+                $fields['created_by'] = (int) session()->get('auth_user')['id'];
+                $db->table($kind === 'incoming' ? 'incoming_letters' : 'outgoing_letters')->insert($fields);
+                AuditTrail::record('imported', $kind, $key, null, $fields);
+            }
+            if (! $db->transStatus()) throw new \RuntimeException('Import transaction failed.');
+            $db->transCommit();
+            return $this->response->setJSON(['imported' => count($prepared)]);
+        } catch (\Throwable $exception) {
+            $db->transRollback();
+            log_message('error', 'Letter import failed: {message}', ['message' => $exception->getMessage()]);
+            return $this->error('Impor gagal; tidak ada data yang disimpan.', 409);
+        }
+    }
+
+    public function exportBackup(): ResponseInterface
+    {
+        if ($error = $this->requireAdmin()) return $error;
+        try {
+            $sql = (new DatabaseBackup())->backupSql();
+        } catch (\Throwable $exception) {
+            log_message('error', 'Full backup database failed: {message}', ['message' => $exception->getMessage()]);
+            return $this->error('Backup database gagal dibuat.', 500);
+        }
+        $directory = WRITEPATH . 'backups';
+        if (! is_dir($directory) && ! mkdir($directory, 0700, true) && ! is_dir($directory)) {
+            return $this->error('Folder backup tidak dapat dibuat.', 500);
+        }
+        $temporary = tempnam($directory, 'archive-');
+        if ($temporary === false) return $this->error('Paket backup tidak dapat dibuat.', 500);
+        $zip = new \ZipArchive();
+        if ($zip->open($temporary, \ZipArchive::OVERWRITE) !== true) {
+            @unlink($temporary);
+            return $this->error('Paket backup tidak dapat dibuat.', 500);
+        }
+        $zip->addFromString('database.sql', $sql);
+        foreach (['letters', 'organization'] as $bucket) {
+            $path = WRITEPATH . 'uploads' . DIRECTORY_SEPARATOR . $bucket;
+            if (! is_dir($path)) continue;
+            $root = realpath($path);
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $file) {
+                $realPath = $file->getRealPath();
+                if (! $file->isFile() || $root === false || $realPath === false || ! str_starts_with($realPath, $root . DIRECTORY_SEPARATOR)) {
+                    continue;
+                }
+                if (! $zip->addFile($realPath, 'uploads/' . $bucket . '/' . $iterator->getSubPathName())) {
+                    $zip->close();
+                    @unlink($temporary);
+                    return $this->error('Berkas unggahan tidak dapat dimasukkan ke backup.', 500);
+                }
+            }
+        }
+        if (! $zip->close()) {
+            @unlink($temporary);
+            return $this->error('Paket backup tidak dapat diselesaikan.', 500);
+        }
+        $contents = file_get_contents($temporary);
+        @unlink($temporary);
+        return $this->response->setHeader('Content-Type', 'application/zip')
+            ->setHeader('Content-Disposition', 'attachment; filename="ruang-arsip-backup-' . date('Y-m-d-His') . '.zip"')
+            ->setHeader('Cache-Control', 'no-store')->setBody($contents === false ? '' : $contents);
+    }
+
+    public function audit(): ResponseInterface
+    {
+        if ($error = $this->requireAdmin()) return $error;
+        $rows = db_connect()->table('audit_events a')->select('a.*, u.full_name AS actor')
+            ->join('users u', 'u.id = a.actor_user_id', 'left')->orderBy('a.id', 'DESC')->limit(500)->get()->getResultArray();
+        return $this->response->setJSON($rows);
     }
 
     public function createReference(): ResponseInterface
@@ -505,16 +863,28 @@ class CorrespondenceApi extends BaseController
                 ->where(['category' => 'Bidang tujuan', 'value' => $fields['destination_field']])
                 ->countAllResults() > 0;
             $existingField = null;
+            $existingClassification = null;
             if ($recordKey !== null) {
                 $existingRow = $db->table('incoming_letters')
-                    ->select('destination_field')
+                    ->select('destination_field, classification')
                     ->where('record_key', $recordKey)
                     ->get()
                     ->getRowArray();
                 $existingField = $existingRow['destination_field'] ?? null;
+                $existingClassification = $existingRow['classification'] ?? null;
             }
             if (! $fieldExists && $existingField !== $fields['destination_field']) {
                 return $this->error('Pilih bidang tujuan dari daftar referensi.', 422);
+            }
+
+            $classification = $this->text($input, 'classification', 100);
+            if ($classification !== '') {
+                $classificationExists = $db->table('letter_references')
+                    ->where(['category' => 'Klasifikasi surat', 'value' => $classification])
+                    ->countAllResults() > 0;
+                if (! $classificationExists && $existingClassification !== $classification) {
+                    return $this->error('Pilih klasifikasi dari daftar referensi.', 422);
+                }
             }
         }
 
@@ -602,7 +972,16 @@ class CorrespondenceApi extends BaseController
 
     private function validDate(mixed $value): ?string
     {
-        if (! is_string($value) || ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
+        if (! is_string($value)) {
+            return null;
+        }
+        if (preg_match('/^\d{5,6}$/', $value)) {
+            return (new \DateTimeImmutable('1899-12-30'))->modify('+' . (int) $value . ' days')->format('Y-m-d');
+        }
+        if (preg_match('/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/', $value, $matches)) {
+            $value = sprintf('%04d-%02d-%02d', $matches[3], $matches[2], $matches[1]);
+        }
+        if (! preg_match('/^\d{4}-\d{2}-\d{2}$/', $value)) {
             return null;
         }
 

@@ -3,26 +3,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+    env_file: .env
     restart: unless-stopped
     init: true
     depends_on:
       db:
         condition: service_healthy
-    environment:
-      CI_ENVIRONMENT: production
-      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080/}
-      APP_TIMEZONE: ${APP_TIMEZONE:-Asia/Jakarta}
-      APP_FORCE_HTTPS: ${APP_FORCE_HTTPS:-false}
-      APP_TRUSTED_PROXIES: ${APP_TRUSTED_PROXIES:-}
-      encryption.key: ${APP_ENCRYPTION_KEY:?Set APP_ENCRYPTION_KEY in .env}
-      DB_HOST: db
-      DB_PORT: 3306
-      DB_NAME: ${MYSQL_DATABASE:-persuratan}
-      DB_USER: ${MYSQL_USER:-persuratan}
-      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
-      INITIAL_ADMIN_NAME: ${INITIAL_ADMIN_NAME:-Administrator}
-      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:80"
     volumes:
@@ -39,11 +25,7 @@ services:
   db:
     image: mysql:8.4
     restart: unless-stopped
-    environment:
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-persuratan}
-      MYSQL_USER: ${MYSQL_USER:-persuratan}
-      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    env_file: .env
     volumes:
       - mysql_data:/var/lib/mysql
     healthcheck:

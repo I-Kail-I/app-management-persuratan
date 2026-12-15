@@ -40,6 +40,11 @@ $routes->group('api', ['filter' => 'auth'], static function ($routes): void {
     $routes->delete('outgoing/(:segment)', 'CorrespondenceApi::deleteOutgoing/$1');
     $routes->post('dispositions', 'CorrespondenceApi::createDisposition');
     $routes->put('dispositions/(:segment)', 'CorrespondenceApi::updateDisposition/$1');
+    $routes->post('dispositions/(:segment)/approval', 'CorrespondenceApi::decideApproval/$1');
+    $routes->put('settings/approval-workflow', 'CorrespondenceApi::updateApprovalWorkflow');
+    $routes->get('notifications', 'CorrespondenceApi::notifications');
+    $routes->post('letters/import', 'CorrespondenceApi::importLetters');
+    $routes->get('audit', 'CorrespondenceApi::audit');
     $routes->post('references', 'CorrespondenceApi::createReference');
     $routes->put('references', 'CorrespondenceApi::updateReference');
     $routes->delete('references', 'CorrespondenceApi::deleteReference');
@@ -53,3 +58,4 @@ $routes->group('api', ['filter' => 'auth'], static function ($routes): void {
 });
 
 $routes->get('admin/backup.sql', 'DatabaseBackup::download', ['filter' => 'auth']);
+$routes->get('admin/backup.zip', 'CorrespondenceApi::exportBackup', ['filter' => 'auth']);

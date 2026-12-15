@@ -28,6 +28,7 @@ class Organization
             'address'           => $row['address'] ?? '',
             'contact'           => $row['contact'] ?? '',
             'public_enabled'    => (bool) ($row['public_enabled'] ?? false),
+            'approval_workflow' => json_decode((string) ($row['approval_workflow'] ?? ''), true) ?: [],
             'logo_path'         => $logoPath,
             'logo_url'          => $this->bucket->url($logoPath),
         ];
